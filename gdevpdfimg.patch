@@ -1,0 +1,117 @@
+--- ghostscript-10.08.0/devices/gdevpdfimg.c
++++ ghostscript-10.08.0/devices/gdevpdfimg.c
+@@ -911,9 +911,11 @@
+ 
+         pdf_dev->xrefOffset = stell(pdf_dev->strm);
+         if (PCLm)
+-            pprintd1(pdf_dev->strm, "xref\n0 %d\n0000000000 65536 f \n", pdf_dev->NextObject);
++            /* ISO 32000-1 requires the generation number to be 65535 */
++            pprintd1(pdf_dev->strm, "xref\n0 %d\n0000000000 65535 f \n", pdf_dev->NextObject);
+         else
+-            pprintd1(pdf_dev->strm, "xref\n0 %d\n0000000000 65536 f \n", (pdf_dev->NumPages * PDFIMG_OBJS_PER_PAGE) + PDFIMG_STATIC_OBJS + pdf_dev->ocr.file_objects);
++            /* same here */
++            pprintd1(pdf_dev->strm, "xref\n0 %d\n0000000000 65535 f \n", (pdf_dev->NumPages * PDFIMG_OBJS_PER_PAGE) + PDFIMG_STATIC_OBJS + pdf_dev->ocr.file_objects);
+         code = write_xref_entry(pdf_dev->strm, pdf_dev->RootOffset);
+         if (code < 0)
+             return code;
+@@ -969,12 +971,17 @@
+             gs_offset_t streamsize, R = 0;
+             char Buffer[1024];
+ 
+-            code = sflush(pdf_dev->xref_stream.strm);
++            code = sflush(pdf_dev->xref_stream.strm); /* if successful, code is 0 */
+             streamsize = gp_ftell(pdf_dev->xref_stream.file);
+             if (code < 0 || gp_fseek(pdf_dev->xref_stream.file, 0, SEEK_SET) != 0)
+                 return_error(gs_error_ioerror);
+ 
+-            while(streamsize > 0 && code > 0) {
++            /* enter the loop if flushing the temporary XRef stream was
++             * successful; otherwise, the XRef data will not be written
++             * and the file will be malformed, resulting in the following
++             * error: "Invalid xref entry, incorrect format."
++             */
++            while(streamsize > 0 && code >= 0) {
+                 if (streamsize > 1024) {
+                     streamsize -= gp_fpread(Buffer, 1024, R, pdf_dev->xref_stream.file);
+                     R += 1024;
+@@ -1644,7 +1651,8 @@
+     pprintd1(pdf_dev->strm, "%d 0 obj\n", page->PageDictObjectNumber);
+     pprintd1(pdf_dev->strm, "<<\n/Contents %d 0 R\n", page->PageStreamObjectNumber);
+     stream_puts(pdf_dev->strm, "/Type /Page\n/Parent 2 0 R\n");
+-    gs_snprintf(Buffer, sizeof(Buffer), "/MediaBox [0 0 %.3f %.3f]\n", ((double)pdf_dev->width / pdf_dev->HWResolution[0]) * 72, ((double)pdf_dev->height / pdf_dev->HWResolution[1]) * 72);
++    /* must be specified as int */
++    gs_snprintf(Buffer, sizeof(Buffer), "/MediaBox [0 0 %d %d]\n", (int)((((double)pdf_dev->width / pdf_dev->HWResolution[0]) * 72) + 0.5), (int)((((double)pdf_dev->height / pdf_dev->HWResolution[1]) * 72) + 0.5));
+     stream_puts(pdf_dev->strm, Buffer);
+     stream_puts(pdf_dev->strm, "/Resources <<\n/XObject <<\n");
+ 
+@@ -1663,11 +1671,14 @@
+             double adjusted;
+             adjusted = height - (row * pdf_dev->StripHeight);
+             adjusted = adjusted / (pdf_dev->HWResolution[1] / (factor * 72));
+-            gs_snprintf(Buffer, sizeof(Buffer), "%.3f 0 0 %.3f 0 0 cm\n/Im%d Do Q\n", (width / (pdf_dev->HWResolution[0] / 72)) * factor, adjusted, row);
++            /* must be named /Image */
++            gs_snprintf(Buffer, sizeof(Buffer), "%.3f 0 0 %.3f 0 0 cm\n/Image%d Do Q\n", (width / (pdf_dev->HWResolution[0] / 72)) * factor, adjusted, row);
+         } else
+-            gs_snprintf(Buffer, sizeof(Buffer), "%.3f 0 0 %.3f 0 %f cm\n/Im%d Do Q\n", (width / (pdf_dev->HWResolution[0] / 72)) * factor, StripDecrement, ((height / (pdf_dev->HWResolution[1] / 72)) * factor) - (StripDecrement * (row + 1)), row);
++            /* same here */
++            gs_snprintf(Buffer, sizeof(Buffer), "%.3f 0 0 %.3f 0 %f cm\n/Image%d Do Q\n", (width / (pdf_dev->HWResolution[0] / 72)) * factor, StripDecrement, ((height / (pdf_dev->HWResolution[1] / 72)) * factor) - (StripDecrement * (row + 1)), row);
+         stream_puts(pdf_dev->temp_stream.strm, Buffer);
+-        pprintd2(pdf_dev->strm, "/Im%d %d 0 R\n", row, page->ImageObjectNumber + (row * 2));
++        /* same here */
++        pprintd2(pdf_dev->strm, "/Image%d %d 0 R\n", row, page->ImageObjectNumber + (row * 2));
+     }
+     sflush(pdf_dev->temp_stream.strm);
+     stream_pos = gp_ftell(pdf_dev->temp_stream.file);
+@@ -1685,7 +1696,11 @@
+     }
+ 
+     Read = 0;
+-    while(stream_pos > 0 && code > 0) {
++    /* code was set by calling gx_downscaler_init()/gx_downscaler_init_cm(),
++     * which return 0 on success, so enter the loop; otherwise, the stream
++     * data will not be written, and the file will not contain visible data
++     */
++    while(stream_pos > 0 && code >= 0) {
+         if (stream_pos > 1024) {
+             stream_pos -= gp_fpread(Buffer, 1024, Read, pdf_dev->temp_stream.file);
+             Read += 1024;
+@@ -1762,7 +1777,8 @@
+             write_xref_entry(pdf_dev->xref_stream.strm, page->ImageOffset);
+             pprintd1(pdf_dev->strm, "%d 0 obj\n", page->ImageObjectNumber++);
+             pprintd1(pdf_dev->strm, "<<\n/Length %d\n", stream_pos);
+-            code = stream_puts(pdf_dev->strm, "/Subtype /Image\n");
++            /* add missing /Type */
++            code = stream_puts(pdf_dev->strm, "/Type /XObject\n/Subtype /Image\n");
+             if (code < 0)
+                 break;
+             pprintd1(pdf_dev->strm, "/Width %d\n", width);
+@@ -1877,7 +1893,8 @@
+             if (code < 0)
+                 break;
+             pprintd1(pdf_dev->strm, "%d 0 obj\n", page->ImageObjectNumber++);
+-            code = stream_puts(pdf_dev->strm, "<</Length 14>>\nstream\nq /image Do Q\nendstream\nendobj\n");
++            /* fix wrong length */
++            code = stream_puts(pdf_dev->strm, "<</Length 13>>\nstream\nq /image Do Q\nendstream\nendobj\n");
+             if (code < 0)
+                 break;
+         }
+@@ -1906,7 +1923,8 @@
+             return code;
+         pprintd1(pdf_dev->strm, "%d 0 obj\n", page->ImageObjectNumber++);
+         pprintd1(pdf_dev->strm, "<<\n/Length %d\n", stream_pos);
+-        code = stream_puts(pdf_dev->strm, "/Subtype /Image\n");
++        /* same here */
++        code = stream_puts(pdf_dev->strm, "/Type /XObject\n/Subtype /Image\n");
+         if (code < 0)
+             return code;
+         pprintd1(pdf_dev->strm, "/Width %d\n", width);
+@@ -1993,7 +2011,8 @@
+         if (code < 0)
+             return code;
+         pprintd1(pdf_dev->strm, "%d 0 obj\n", page->ImageObjectNumber++);
+-        code = stream_puts(pdf_dev->strm, "<</Length 14>>\nstream\nq /image Do Q\nendstream\nendobj\n");
++        /* same here */
++        code = stream_puts(pdf_dev->strm, "<</Length 13>>\nstream\nq /image Do Q\nendstream\nendobj\n");
+         if (code < 0)
+             return code;
+         pdf_dev->StripHeight = saved;
